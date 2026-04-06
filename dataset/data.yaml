@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 2
+names: ['backpack', 'person']
+
+roboflow:
+  workspace: wafas-workspace-6m0zy
+  project: backpack-o9lri-njqsn
+  version: 1
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/wafas-workspace-6m0zy/backpack-o9lri-njqsn/dataset/1
