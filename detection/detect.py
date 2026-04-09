@@ -1,48 +1,47 @@
-from ultralytics import YOLO
 import cv2
+from ultralytics import YOLO
 
-# Charger le modèle YOLOv8
+# Charger le modèle YOLOv8 (à faire UNE SEULE fois)
 model = YOLO('yolov8n.pt')
 
-# Ouvrir la webcam
-cap = cv2.VideoCapture(0)
-
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        break
+def detecter_objets(frame):
+    """
+    Fonction de détection - TA PARTIE (Personne 2)
     
-    # Détecter les objets
-    results = model(frame)
+    Entrée : une image (frame de la webcam)
+    Sortie : 
+        - personnes : liste de coordonnées [[x1,y1,x2,y2], ...]
+        - sacs_detectes : liste de coordonnées [[x1,y1,x2,y2], ...]
+        - frame_annotated : image avec rectangles et labels
+    """
     
-    # Afficher les résultats
-    for r in results:
-        for box in r.boxes:
-            # Récupérer la classe détectée
-            class_id = int(box.cls[0])
-            class_name = model.names[class_id]
-            
-            # Garder seulement "person" et "backpack" (sac)
-            if class_name in ['person', 'backpack']:
-                # Récupérer les coordonnées du rectangle
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                
-                # Choisir la couleur
-                color = (0, 255, 0) if class_name == 'person' else (0, 0, 255)
-                
-                # Dessiner le rectangle
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                
-                # Ajouter le label
-                cv2.putText(frame, class_name, (x1, y1-10), 
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    personnes = []
+    sacs_detectes = []
     
-    # Afficher la vidéo
-    cv2.imshow('Detection', frame)
+    # Faire la détection avec YOLO
+    results = model(frame)[0]
     
-    # Appuyer sur 'q' pour quitter
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
+    # Parcourir tous les objets détectés
+    for box in results.boxes:
+        cls = int(box.cls[0])
+        coords = box.xyxy[0].tolist()  # [x1, y1, x2, y2]
+        nom = model.names[cls]
+        
+        # Filtrer seulement ce qui nous intéresse
+        if nom == 'person':
+            personnes.append(coords)
+            # Dessiner rectangle BLEU pour personne
+            x1, y1, x2, y2 = map(int, coords)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
+            cv2.putText(frame, "Personne", (x1, y1-10),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
+        
+        elif nom in ['backpack', 'handbag', 'suitcase']:
+            sacs_detectes.append(coords)
+            # Dessiner rectangle VERT pour sac
+            x1, y1, x2, y2 = map(int, coords)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(frame, "Sac", (x1, y1-10),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+    
+    return personnes, sacs_detectes, frame
