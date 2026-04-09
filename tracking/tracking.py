@@ -1,16 +1,12 @@
-#import cv2
 import time
-#from ultralytics import YOLO
 
-# Charger le modèle
-#model = YOLO('yolov8n.pt')
-
-# Seuils
 DISTANCE_SEUIL = 150
 TEMPS_SEUIL = 10
+DISTANCE_ASSOCIATION = 80
+TEMPS_PERTE_MAX = 2
 
-# Liste des sacs suivis
 sacs = {}
+prochain_id_sac = 0
 
 def calculer_distance(box1, box2):
     cx1 = (box1[0] + box1[2]) / 2
@@ -19,96 +15,74 @@ def calculer_distance(box1, box2):
     cy2 = (box2[1] + box2[3]) / 2
     return ((cx2 - cx1)**2 + (cy2 - cy1)**2) ** 0.5
 
-#def analyser_frame(frame):
-#    results = model(frame)[0]
-#    personnes = []
-#    sacs_detectes = []
-#
-#    for box in results.boxes:
-#        cls = int(box.cls[0])
-#        coords = box.xyxy[0].tolist()
-#        nom = model.names[cls]
-#        
-#        print(f"Détecté : {nom}")
-#
-#        if nom == 'person':
-#            personnes.append(coords)
-#            x1, y1, x2, y2 = map(int, coords)
-#            cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
-#            cv2.putText(frame, "Personne", (x1, y1-10),
-#                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
-#
-#        elif nom in ['backpack', 'handbag', 'suitcase']:
-#            sacs_detectes.append(coords)
-#            x1, y1, x2, y2 = map(int, coords)
-#            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-#            cv2.putText(frame, "Sac", (x1, y1-10),
-#                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-#
-#    for i, sac in enumerate(sacs_detectes):
-#        sac_seul = True
-#
-#        for personne in personnes:
-#            dist = calculer_distance(sac, personne)
-#            if dist < DISTANCE_SEUIL:
-#                sac_seul = False
-#                break
-#
-#        if sac_seul:
-#            if i not in sacs:
-#                sacs[i] = time.time()
-#            else:
-#                temps_seul = time.time() - sacs[i]
-#                print(f"Sac seul depuis : {round(temps_seul)} sec")
-#                if temps_seul > TEMPS_SEUIL:
-#                    x1, y1, x2, y2 = map(int, sac)
-#                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 3)
-#                    cv2.putText(frame, "SAC OUBLIE!", (x1, y1-10),
-#                               cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-#        else:
-#            if i in sacs:
-#                del sacs[i]
-#
-#    return frame
+def _trouver_sac_associe(sac_detecte, ids_disponibles):
+    meilleur_id = None
+    meilleure_distance = DISTANCE_ASSOCIATION
 
-#cap = cv2.VideoCapture(0)
-#
-#while True:
-#    ret, frame = cap.read()
-#    if not ret:
-#        break
-#        
-#    frame = analyser_frame(frame)
-#    cv2.imshow('Detection Sac Oublie', frame)
-#
-#    if cv2.waitKey(1) == ord('q'):
-#        break
-#
-#cap.release()
-#cv2.destroyAllWindows()
+    for sac_id in ids_disponibles:
+        distance = calculer_distance(sac_detecte, sacs[sac_id]["box"])
+        if distance < meilleure_distance:
+            meilleur_id = sac_id
+            meilleure_distance = distance
+
+    return meilleur_id
+
+
+def _mettre_a_jour_suivi(sacs_detectes, maintenant):
+    global prochain_id_sac
+
+    sacs_suivis = {}
+    ids_disponibles = set(sacs.keys())
+
+    for sac_detecte in sacs_detectes:
+        sac_id = _trouver_sac_associe(sac_detecte, ids_disponibles)
+
+        if sac_id is None:
+            sac_id = prochain_id_sac
+            prochain_id_sac += 1
+            sacs[sac_id] = {
+                "box": sac_detecte,
+                "dernier_vu": maintenant,
+                "seul_depuis": None,
+            }
+        else:
+            ids_disponibles.remove(sac_id)
+            sacs[sac_id]["box"] = sac_detecte
+            sacs[sac_id]["dernier_vu"] = maintenant
+
+        sacs_suivis[sac_id] = sac_detecte
+
+    # Evite de garder en mémoire des sacs qui ont quitté la scène.
+    for sac_id in list(sacs.keys()):
+        if maintenant - sacs[sac_id]["dernier_vu"] > TEMPS_PERTE_MAX:
+            del sacs[sac_id]
+
+    return sacs_suivis
+
 
 def verifier_sacs(sacs_detectes, personnes):
     alertes = []
-    
-    for i, sac in enumerate(sacs_detectes):
+    maintenant = time.time()
+    sacs_suivis = _mettre_a_jour_suivi(sacs_detectes, maintenant)
+
+    for sac_id, sac in sacs_suivis.items():
         sac_seul = True
 
         for personne in personnes:
-            dist = calculer_distance(sac, personne)
-            if dist < DISTANCE_SEUIL:
+            if calculer_distance(sac, personne) < DISTANCE_SEUIL:
                 sac_seul = False
                 break
 
+        suivi = sacs[sac_id]
         if sac_seul:
-            if i not in sacs:
-                sacs[i] = time.time()
-            else:
-                temps_seul = time.time() - sacs[i]
-                print(f"Sac {i} seul depuis : {round(temps_seul)} sec")
-                if temps_seul > TEMPS_SEUIL:
-                    alertes.append(sac)
+            if suivi["seul_depuis"] is None:
+                suivi["seul_depuis"] = maintenant
+
+            temps_seul = maintenant - suivi["seul_depuis"]
+            print(f"Sac {sac_id} seul depuis : {round(temps_seul)} sec")
+            if temps_seul >= TEMPS_SEUIL:
+                alertes.append(sac)
         else:
-            if i in sacs:
-                del sacs[i]
-    
+            suivi["seul_depuis"] = None
+
     return alertes
