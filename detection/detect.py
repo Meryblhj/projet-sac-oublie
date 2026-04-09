@@ -43,9 +43,9 @@ def detecter_objets(frame): #un tab de pixels , une image capturée par la webca
 
 
 # ============================================
-# CODE DE TEST - Ajoute ceci à la fin du fichier
+# CODE DE TEST
 # ============================================
-#if __name__ == "__main__":
+if __name__ == "__main__":
     print("Ouverture de la webcam...")
     cap = cv2.VideoCapture(0)
     
@@ -59,7 +59,7 @@ def detecter_objets(frame): #un tab de pixels , une image capturée par la webca
             if not ret:
                 break
             
-            # Appeler TA fonction de détection
+            # Appeler la fonction de détection
             personnes, sacs, frame = detecter_objets(frame)
             
             # Afficher le nombre d'objets
