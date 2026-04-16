@@ -6,67 +6,89 @@ import threading
 import sys
 import os
 import time
+import numpy as np
 
 # ── Chemins relatifs pour les imports ────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE_DIR, 'detection'))
 sys.path.insert(0, os.path.join(BASE_DIR, 'tracking'))
+sys.path.insert(0, os.path.join(BASE_DIR, 'flask_app'))
 
 from detect import detecter_objets
 from tracking import verifier_sacs
 
+# Import du notifier Flask (optionnel – ne bloque pas si Flask n'est pas lancé)
+try:
+    from flask_notifier import envoyer_alerte_flask, signaler_fin_alerte
+    FLASK_DISPONIBLE = True
+except ImportError:
+    FLASK_DISPONIBLE = False
+    def envoyer_alerte_flask(frame=None): pass
+    def signaler_fin_alerte(): pass
+
 # ── Configuration email ───────────────────────────────────────────────────────
+# L'email est désormais géré via le serveur Flask (http://localhost:5000)
+# Configurez-le depuis l'interface web → section "Configuration Email".
+# Les paramètres ci-dessous sont conservés comme fallback (si Flask non lancé).
 import smtplib
+import json
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
-EMAIL_EXPEDITEUR  = "ton_email@gmail.com"        # ← Change ici
-EMAIL_MOT_DE_PASSE = "ton_mot_de_passe_app"      # ← Change ici (mot de passe d'application Gmail)
-EMAIL_RESPONSABLE  = "responsable@exemple.com"   # ← Change ici
+_CONFIG_EMAIL_FILE = os.path.join(BASE_DIR, 'flask_app', 'config_email.json')
+
+def _lire_config_email():
+    if os.path.exists(_CONFIG_EMAIL_FILE):
+        with open(_CONFIG_EMAIL_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {"expediteur": "", "mot_de_passe": "", "destinataire": "", "actif": False}
+
+EMAIL_EXPEDITEUR   = ""   # Lu depuis config_email.json via Flask
+EMAIL_MOT_DE_PASSE = ""   # Lu depuis config_email.json via Flask
+EMAIL_RESPONSABLE  = ""   # Lu depuis config_email.json via Flask
 
 # ── Délai anti-spam : n'envoie un email que toutes les 60 secondes ─────────
 DELAI_EMAIL = 60
 _dernier_envoi_email = 0
 
 
-def envoyer_email_alerte():
-    """Envoie un email d'alerte au responsable (dans un thread séparé)."""
+def envoyer_email_alerte_direct():
+    """
+    Fallback : envoie un email d'alerte directement (sans Flask).
+    Lit la config depuis config_email.json.
+    """
     global _dernier_envoi_email
     maintenant = time.time()
     if maintenant - _dernier_envoi_email < DELAI_EMAIL:
-        return  # Éviter le spam
+        return
+    cfg = _lire_config_email()
+    if not cfg.get('actif') or not cfg.get('expediteur'):
+        print("[EMAIL] ⚠ Envoi désactivé ou config incomplète")
+        return
 
     _dernier_envoi_email = maintenant
 
     def _envoyer():
         try:
             msg = MIMEMultipart()
-            msg['From']    = EMAIL_EXPEDITEUR
-            msg['To']      = EMAIL_RESPONSABLE
+            msg['From']    = cfg['expediteur']
+            msg['To']      = cfg['destinataire']
             msg['Subject'] = "⚠ ALERTE – Sac oublié détecté"
-
-            corps = f"""\
-Bonjour,
-
-Le système de surveillance a détecté un sac laissé sans surveillance.
-
-🕐 Heure de l'alerte : {time.strftime('%H:%M:%S')}
-📅 Date              : {time.strftime('%d/%m/%Y')}
-
-Veuillez vérifier la zone surveillée immédiatement.
-
-Cordialement,
-Système de détection automatique
-            """
+            corps = (
+                f"Bonjour,\n\n"
+                f"Un sac oublié a été détecté.\n\n"
+                f"🕐 Heure : {time.strftime('%H:%M:%S')}\n"
+                f"📅 Date  : {time.strftime('%d/%m/%Y')}\n\n"
+                f"Veuillez vérifier la zone immédiatement.\n\n"
+                f"Cordialement,\nSystème de détection automatique"
+            )
             msg.attach(MIMEText(corps, 'plain', 'utf-8'))
-
-            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as serveur:
-                serveur.login(EMAIL_EXPEDITEUR, EMAIL_MOT_DE_PASSE)
-                serveur.send_message(msg)
-
-            print(f"[EMAIL] ✅ Alerte envoyée à {EMAIL_RESPONSABLE}")
+            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as srv:
+                srv.login(cfg['expediteur'], cfg['mot_de_passe'])
+                srv.send_message(msg)
+            print(f"[EMAIL] ✅ Email envoyé à {cfg['destinataire']}")
         except Exception as e:
-            print(f"[EMAIL] ❌ Erreur d'envoi : {e}")
+            print(f"[EMAIL] ❌ Erreur : {e}")
 
     threading.Thread(target=_envoyer, daemon=True).start()
 
@@ -94,6 +116,7 @@ class InterfaceSacOublie:
         self.personne_detectee = False
         self.sac_detecte       = False
         self.alerte_active     = False
+        self._derniere_frame   = None  # Dernière frame BGR pour photo alerte
 
         # Webcam
         self.cap     = None
@@ -349,8 +372,10 @@ class InterfaceSacOublie:
                 fg=self.COULEUR_ORANGE,
             )
             self.cadre_alerte.config(highlightbackground=self.COULEUR_ROUGE)
-            self._log("⚠ SAC OUBLIÉ détecté – email envoyé au responsable.", 'alerte')
-            envoyer_email_alerte()
+            self._log("⚠ SAC OUBLIÉ détecté – alerte envoyée.", 'alerte')
+            # Envoyer via Flask (prioritaire) + fallback email direct
+            envoyer_alerte_flask(self._derniere_frame)
+            envoyer_email_alerte_direct()
             self._animer_alerte()
 
         elif not alerte and self.alerte_active:
@@ -362,6 +387,7 @@ class InterfaceSacOublie:
             self.lbl_heure_alerte.config(text="")
             self.cadre_alerte.config(highlightbackground=self.COULEUR_BORDURE)
             self._log("✅ Situation revenue à la normale.", 'ok')
+            signaler_fin_alerte()
 
         # Logs ponctuels
         if personne != self.personne_detectee:
@@ -416,6 +442,9 @@ class InterfaceSacOublie:
 
             # Vérification sac oublié
             alertes = verifier_sacs(sacs_detectes, personnes)
+
+            # Garder la frame courante pour la photo d'alerte
+            self._derniere_frame = frame_annote.copy()
 
             personne_present = len(personnes) > 0
             sac_present      = len(sacs_detectes) > 0
