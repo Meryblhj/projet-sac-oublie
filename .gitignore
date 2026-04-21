@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# Credentials email (NE JAMAIS pousser sur GitHub)
+flask_app/config_email.json
+
+# Captures webcam (fichiers volumineux)
+flask_app/static/captures/

@@ -1,114 +1,69 @@
-#import cv2
 import time
-#from ultralytics import YOLO
 
-# Charger le modèle
-#model = YOLO('yolov8n.pt')
-
-# Seuils
+# Distance max entre un sac et une personne
+# pour dire que le sac est encore surveille.
 DISTANCE_SEUIL = 150
+
+# Temps pendant lequel le sac reste seul
+# avant de le considerer comme oublie.
 TEMPS_SEUIL = 10
 
-# Liste des sacs suivis
+# Dictionnaire qui garde en memoire les sacs
+# deja vus et depuis quand ils sont seuls.
 sacs = {}
 
+
 def calculer_distance(box1, box2):
+    # On calcule d'abord le centre du premier rectangle.
     cx1 = (box1[0] + box1[2]) / 2
     cy1 = (box1[1] + box1[3]) / 2
+
+    # Puis le centre du deuxieme rectangle.
     cx2 = (box2[0] + box2[2]) / 2
     cy2 = (box2[1] + box2[3]) / 2
-    return ((cx2 - cx1)**2 + (cy2 - cy1)**2) ** 0.5
 
-#def analyser_frame(frame):
-#    results = model(frame)[0]
-#    personnes = []
-#    sacs_detectes = []
-#
-#    for box in results.boxes:
-#        cls = int(box.cls[0])
-#        coords = box.xyxy[0].tolist()
-#        nom = model.names[cls]
-#        
-#        print(f"Détecté : {nom}")
-#
-#        if nom == 'person':
-#            personnes.append(coords)
-#            x1, y1, x2, y2 = map(int, coords)
-#            cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
-#            cv2.putText(frame, "Personne", (x1, y1-10),
-#                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
-#
-#        elif nom in ['backpack', 'handbag', 'suitcase']:
-#            sacs_detectes.append(coords)
-#            x1, y1, x2, y2 = map(int, coords)
-#            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-#            cv2.putText(frame, "Sac", (x1, y1-10),
-#                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-#
-#    for i, sac in enumerate(sacs_detectes):
-#        sac_seul = True
-#
-#        for personne in personnes:
-#            dist = calculer_distance(sac, personne)
-#            if dist < DISTANCE_SEUIL:
-#                sac_seul = False
-#                break
-#
-#        if sac_seul:
-#            if i not in sacs:
-#                sacs[i] = time.time()
-#            else:
-#                temps_seul = time.time() - sacs[i]
-#                print(f"Sac seul depuis : {round(temps_seul)} sec")
-#                if temps_seul > TEMPS_SEUIL:
-#                    x1, y1, x2, y2 = map(int, sac)
-#                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 3)
-#                    cv2.putText(frame, "SAC OUBLIE!", (x1, y1-10),
-#                               cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-#        else:
-#            if i in sacs:
-#                del sacs[i]
-#
-#    return frame
+    # On retourne la distance entre les deux centres.
+    return ((cx2 - cx1) ** 2 + (cy2 - cy1) ** 2) ** 0.5
 
-#cap = cv2.VideoCapture(0)
-#
-#while True:
-#    ret, frame = cap.read()
-#    if not ret:
-#        break
-#        
-#    frame = analyser_frame(frame)
-#    cv2.imshow('Detection Sac Oublie', frame)
-#
-#    if cv2.waitKey(1) == ord('q'):
-#        break
-#
-#cap.release()
-#cv2.destroyAllWindows()
 
 def verifier_sacs(sacs_detectes, personnes):
+    # Cette liste va contenir les sacs consideres comme oublies.
     alertes = []
-    
+
+    # On parcourt tous les sacs detectes dans l'image.
     for i, sac in enumerate(sacs_detectes):
+        # Au debut, on suppose que le sac est seul.
         sac_seul = True
 
+        # On verifie si une personne est proche du sac.
         for personne in personnes:
             dist = calculer_distance(sac, personne)
             if dist < DISTANCE_SEUIL:
+                # Si une personne est assez proche,
+                # le sac n'est pas oublie.
                 sac_seul = False
                 break
 
         if sac_seul:
+            # Si c'est la premiere fois qu'on voit ce sac seul,
+            # on enregistre l'heure de debut.
             if i not in sacs:
                 sacs[i] = time.time()
             else:
+                # Sinon on calcule depuis combien de temps
+                # il est seul.
                 temps_seul = time.time() - sacs[i]
                 print(f"Sac {i} seul depuis : {round(temps_seul)} sec")
+
+                # Si le temps depasse le seuil,
+                # on ajoute ce sac dans les alertes.
                 if temps_seul > TEMPS_SEUIL:
                     alertes.append(sac)
         else:
+            # Si le sac n'est plus seul, on le retire
+            # de la memoire des sacs surveilles.
             if i in sacs:
                 del sacs[i]
-    
+
+    # On retourne la liste des sacs oublies.
     return alertes
