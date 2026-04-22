@@ -1,5 +1,6 @@
 import tkinter as tk
 from tkinter import font as tkfont
+from tkinter import filedialog
 import cv2
 from PIL import Image, ImageTk
 import threading
@@ -34,6 +35,7 @@ import smtplib
 import json
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 
 _CONFIG_EMAIL_FILE = os.path.join(BASE_DIR, 'flask_app', 'config_email.json')
 
@@ -52,10 +54,11 @@ DELAI_EMAIL = 60
 _dernier_envoi_email = 0
 
 
-def envoyer_email_alerte_direct():
+def envoyer_email_alerte_direct(frame=None):
     """
     Fallback : envoie un email d'alerte directement (sans Flask).
     Lit la config depuis config_email.json.
+    Attache une capture d'écran si fournie.
     """
     global _dernier_envoi_email
     maintenant = time.time()
@@ -79,10 +82,19 @@ def envoyer_email_alerte_direct():
                 f"Un sac oublié a été détecté.\n\n"
                 f"🕐 Heure : {time.strftime('%H:%M:%S')}\n"
                 f"📅 Date  : {time.strftime('%d/%m/%Y')}\n\n"
-                f"Veuillez vérifier la zone immédiatement.\n\n"
+                f"Veuillez vérifier la zone immédiatement.\n"
+                f"Une capture d'écran est jointe à cet email.\n\n"
                 f"Cordialement,\nSystème de détection automatique"
             )
             msg.attach(MIMEText(corps, 'plain', 'utf-8'))
+            
+            # Attacher l'image
+            if frame is not None:
+                ret, buffer = cv2.imencode('.jpg', frame)
+                if ret:
+                    image_mime = MIMEImage(buffer.tobytes(), name="capture_alerte.jpg")
+                    msg.attach(image_mime)
+
             with smtplib.SMTP_SSL('smtp.gmail.com', 465) as srv:
                 srv.login(cfg['expediteur'], cfg['mot_de_passe'])
                 srv.send_message(msg)
@@ -163,10 +175,27 @@ class InterfaceSacOublie:
             fg=self.COULEUR_TEXTE,
         ).pack(side='left', padx=20, pady=16)
 
-        # Indicateur de connexion webcam
+        # Boutons pour choisir la source
+        self.btn_video = tk.Button(
+            entete, text="📁 Charger Vidéo", font=("Segoe UI", 9, "bold"),
+            bg=self.COULEUR_ACCENT, fg="white",
+            activebackground="#3b71ca", activeforeground="white",
+            relief='flat', padx=10, cursor="hand2", command=self._charger_video
+        )
+        self.btn_video.pack(side='right', padx=(10, 20), pady=16)
+
+        self.btn_cam = tk.Button(
+            entete, text="📷 Webcam", font=("Segoe UI", 9, "bold"),
+            bg=self.COULEUR_ACCENT, fg="white",
+            activebackground="#3b71ca", activeforeground="white",
+            relief='flat', padx=10, cursor="hand2", command=self._demarrer_webcam
+        )
+        self.btn_cam.pack(side='right', padx=10, pady=16)
+
+        # Indicateur de connexion source
         self.lbl_cam_status = tk.Label(
             entete,
-            text="● Webcam inactive",
+            text="● Source inactive",
             font=("Segoe UI", 10),
             bg=self.COULEUR_CARTE,
             fg=self.COULEUR_TEXTE_DIM,
@@ -375,7 +404,7 @@ class InterfaceSacOublie:
             self._log("⚠ SAC OUBLIÉ détecté – alerte envoyée.", 'alerte')
             # Envoyer via Flask (prioritaire) + fallback email direct
             envoyer_alerte_flask(self._derniere_frame)
-            envoyer_email_alerte_direct()
+            envoyer_email_alerte_direct(self._derniere_frame)
             self._animer_alerte()
 
         elif not alerte and self.alerte_active:
@@ -412,8 +441,17 @@ class InterfaceSacOublie:
         self.lbl_alerte.config(fg=couleur)
         self.root.after(500, self._animer_alerte, not toggle)
 
-    # ── Webcam ────────────────────────────────────────────────────────────────
+    # ── Source Vidéo / Webcam ──────────────────────────────────────────────────
+    def _arreter_source(self):
+        """Arrête proprement le flux en cours."""
+        self.running = False
+        time.sleep(0.1) # Laisser le temps à la boucle de finir
+        if self.cap:
+            self.cap.release()
+            self.cap = None
+
     def _demarrer_webcam(self):
+        self._arreter_source()
         self.cap = cv2.VideoCapture(0)
         if self.cap.isOpened():
             self.running = True
@@ -430,12 +468,48 @@ class InterfaceSacOublie:
             )
             self._log("❌ Impossible d'ouvrir la webcam.", 'alerte')
 
+    def _charger_video(self):
+        chemin_video = filedialog.askopenfilename(
+            title="Sélectionner une vidéo",
+            filetypes=(("Vidéos", "*.mp4 *.avi *.mov *.mkv"), ("Tous les fichiers", "*.*"))
+        )
+        if not chemin_video:
+            return
+
+        self._arreter_source()
+        self.cap = cv2.VideoCapture(chemin_video)
+        if self.cap.isOpened():
+            self.running = True
+            self.lbl_cam_status.config(
+                text="● Vidéo active",
+                fg=self.COULEUR_VERT,
+            )
+            self._log(f"📁 Vidéo chargée : {os.path.basename(chemin_video)}.", 'ok')
+            threading.Thread(target=self._boucle_detection, daemon=True).start()
+        else:
+            self.lbl_cam_status.config(
+                text="● Vidéo introuvable",
+                fg=self.COULEUR_ROUGE,
+            )
+            self._log("❌ Impossible d'ouvrir la vidéo.", 'alerte')
+
+    def _source_terminee(self):
+        """Appelée quand la vidéo se termine (fin du fichier ou erreur)."""
+        if self.running:
+            self.running = False
+            self.lbl_cam_status.config(text="● Source terminée", fg=self.COULEUR_ORANGE)
+            self._log("⏹️ Flux vidéo terminé.", 'info')
+            if self.cap:
+                self.cap.release()
+                self.cap = None
+
     def _boucle_detection(self):
         """Tourne dans un thread secondaire : capture + détection."""
         while self.running:
             ret, frame = self.cap.read()
             if not ret:
-                continue
+                self.root.after(0, self._source_terminee)
+                break
 
             # Détection YOLO
             personnes, sacs_detectes, frame_annote = detecter_objets(frame)
