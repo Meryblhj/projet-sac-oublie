@@ -1,5 +1,0 @@
-# dataset/data.yaml
-train: train/images
-val: train/images
-nc: 2
-names: ['backpack', 'person']
